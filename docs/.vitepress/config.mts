@@ -87,6 +87,48 @@ function getLatestUpdate() {
 }
 
 const latestUpdate = getLatestUpdate();
+const sidebar = getSidebar();
+const sidebarSectionDirs = new Set(
+    sidebar
+        .filter(s => s.items && s.items.length > 0)
+        .map(s => s.items[0].link.split('/')[1])
+        .filter(Boolean)
+);
+
+function extractDescription(page: string, fallback: string): string {
+    try {
+        const filePath = path.resolve(process.cwd(), 'docs', page);
+        if (!fs.existsSync(filePath)) return fallback;
+        const raw = fs.readFileSync(filePath, 'utf-8').replace(/^---[\s\S]*?---\s*/, '');
+        const lines = raw.split(/\r?\n/);
+        let inCode = false;
+        const para: string[] = [];
+        for (const line of lines) {
+            const t = line.trim();
+            if (t.startsWith('```')) {
+                inCode = !inCode;
+                continue;
+            }
+            if (inCode) continue;
+            if (!t) {
+                if (para.length > 0) break;
+                continue;
+            }
+            if (/^(#{1,6}\s|!\[|<|:::|\||[-*]\s|\d+\.\s)/.test(t)) continue;
+            para.push(t);
+        }
+        const cleaned = para.join(' ')
+            .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+            .replace(/<[^>]*>/g, '')
+            .replace(/[*_`~]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!cleaned) return fallback;
+        return cleaned.length > 155 ? cleaned.slice(0, 152).trimEnd() + '…' : cleaned;
+    } catch {
+        return fallback;
+    }
+}
 
 /**
  * Automatically converts all PNG/JPG/JPEG files in public/src to WebP
@@ -136,11 +178,29 @@ export default defineConfig({
         // Global SEO keywords for Google signals
         ["meta", { name: "keywords", content: "Bedrock Perfected, Bedrock Perfected Wiki, Minecraft Bedrock addon, Minecraft addon wiki, bedrock perfected addon" }],
         ["meta", { name: "author", content: "Bedrock Perfected" }],
-        ["meta", { name: "robots", content: "index, follow" }],
     ],
 
     sitemap: {
         hostname: SITE_URL,
+        transformItems(items) {
+            return items.filter(item => {
+                const normalized = item.url.replace(/^\/+|\/+$/g, '');
+                return !sidebarSectionDirs.has(normalized);
+            });
+        },
+    },
+
+    buildEnd(siteConfig) {
+        const lines = ['# Auto-generated 301 redirects for section index stubs'];
+        for (const section of sidebar) {
+            if (!section.items || section.items.length === 0) continue;
+            const target = section.items[0].link;
+            const sectionDir = target.split('/')[1];
+            if (!sectionDir) continue;
+            lines.push(`/${sectionDir} ${target} 301`);
+            lines.push(`/${sectionDir}/ ${target} 301`);
+        }
+        fs.writeFileSync(path.join(siteConfig.outDir, '_redirects'), lines.join('\n') + '\n', 'utf-8');
     },
 
     cleanUrls: true,
@@ -154,17 +214,28 @@ export default defineConfig({
         const cleanPage = page.replace(/\.md$/, '').replace(/(^|\/)index$/, '$1');
         const pageUrl = cleanPage ? `${SITE_URL}/${cleanPage}` : SITE_URL;
         const isHome = page === 'index.md';
+        const isRedirectStub = pageData.frontmatter?.title === 'Redirecting...';
 
         const pageTitle = isHome
             ? 'Bedrock Perfected Wiki'
             : `${title} | Bedrock Perfected Wiki`;
 
         const defaultDesc = "The official wiki for Bedrock Perfected — a Minecraft Bedrock Edition addon that adds new biomes, structures, items, mechanics, and quality-of-life improvements.";
-        const pageDesc = pageData.frontmatter?.description || description || defaultDesc;
+        const pageDesc = isHome
+            ? defaultDesc
+            : (pageData.frontmatter?.description || extractDescription(page, defaultDesc));
 
         const ogImage = `${SITE_URL}/logo.svg`;
 
+        if (isRedirectStub) {
+            return [
+                ['meta', { name: 'robots', content: 'noindex' }],
+            ] as any;
+        }
+
         const head: [string, Record<string, string>][] = [
+            // Robots
+            ['meta', { name: 'robots', content: 'index, follow' }],
             // Description
             ['meta', { name: 'description', content: pageDesc }],
             // Canonical
@@ -217,7 +288,7 @@ export default defineConfig({
         },
         logo: "/logo.svg",
         nav: [{ text: "Home", link: "/" }],
-        sidebar: getSidebar(),
+        sidebar: sidebar,
         socialLinks: [
             { 
                 icon: {
